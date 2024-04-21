@@ -19,6 +19,7 @@ const defaultValues: OptionsProps = {
   canPinch: true,
   showGrid: true,
   scrollbarsWidth: 14, // px
+  scaleOptions: Array.from({ length: 10 }, (_, i) => 0.25 * (i + 1)),
 }
 
 export type OptionsProps = {
@@ -39,26 +40,53 @@ export type OptionsProps = {
   canPinch: boolean;
   showGrid: boolean;
   scrollbarsWidth: number;
+  scaleOptions: number[]
 };
 
 const defaultStyle: StyleProps = {
-  trackBackground: Colors.gray[600],
-  thumbColor: Colors.red[500],
   gridColor: Colors.cyan[700],
   canvasShadow: Colors.gray[800],
   canvasBackground: Colors.white,
   viewPortBackground: Colors.green[300],
   scrollBackground: Colors.gray[800],
   scrollColor: Colors.gray[500],
+  trackBackground: Colors.gray[600],
+
+  trackStyle: {
+    background: Colors.gray[600],
+    borderRadius: 12,
+  },
+  thumbStyle: {
+    background: Colors.red[600],
+    borderRadius: 12,
+    margin: 1,
+  },
+  controlButtonStyle: {
+    flex: 'none',
+    outline: 'none',
+    border: 0,
+    background: Colors.red[700],
+    color: Colors.gray[100],
+    fontSize: '11px',
+    padding: '0 0.5rem',
+  },
+  scrollPanButtonStyle: {
+    flex: 'none',
+    outline: 'none',
+    border: 0,
+    background: Colors.gray[800],
+    color: Colors.gray[500],
+    fontSize: '11px',
+  }
 }
 
 export type StyleProps = {
   trackStyle: CSSProperties
   thumbStyle: CSSProperties
-
+  controlButtonStyle: CSSProperties
+  scrollPanButtonStyle: CSSProperties
 
   trackBackground: string;
-  thumbColor: string;
   gridColor: string;
   canvasShadow: string;
   canvasBackground: string;
@@ -73,10 +101,11 @@ type SEViewportProps = PropsWithChildren<{
 }>
 
 export const SEViewport: FC<SEViewportProps> = ({
-  options = defaultValues,
-  styles = defaultStyle,
-  children
+  children,
+  ...props
 }) => {
+  const options = { ...props.options, ...defaultValues };
+  const styles = { ...props.styles, ...defaultStyle };
   const parentRef = useRef<HTMLDivElement>(null)
   const viewPortRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -90,6 +119,20 @@ export const SEViewport: FC<SEViewportProps> = ({
     offsetY: options.offsetY,
     scale: options.scale
   })
+  const [barMetrics, setBarMetrics] = useState({
+    xWidth: 0,
+    xLeft: 0,
+    yHeight: 0,
+    yTop: 0
+  })
+  const [transitionDurations, setTransitionDurations] = useState({
+    thumbXLeft: 0,
+    thumbYTop: 0,
+    thumbXWidth: 0,
+    thumbYHeight: 0,
+    scale: 0,
+    offset: 0,
+  })
 
   const [optionsData, setOptionsData] = useState({
     isDrag: false,
@@ -97,16 +140,6 @@ export const SEViewport: FC<SEViewportProps> = ({
     showGrid: options.showGrid,
     pinchDistance: 0
   })
-
-  /*
-    const opt = {
-      isDrag: false,
-      isPinch: false,
-      pinchDistance: 0,
-      scale: options.scale,
-      offsetX: transformData.X,
-      offsetY: transformData.Y,
-    }*/
 
   const pointers: Record<string, Map<number, PointerEvent>> = {};
 
@@ -187,10 +220,10 @@ export const SEViewport: FC<SEViewportProps> = ({
   };
 
   const getPointerOrigin = ({ x, y }: { x: number, y: number }) => {
-    const vpt = getViewport();
-    const cvs = getCanvas();
-    const originX = x - vpt.x - cvs.x - cvs.width / 2;
-    const originY = y - vpt.y - cvs.y - cvs.height / 2;
+    const viewport = getViewport();
+    const canvas = getCanvas();
+    const originX = x - viewport.x - canvas.x - canvas.width / 2;
+    const originY = y - viewport.y - canvas.y - canvas.height / 2;
     return { originX, originY }
   }
 
@@ -210,16 +243,12 @@ export const SEViewport: FC<SEViewportProps> = ({
     scaleTo(scaleNew);
   }
 
-  const scaleUp = () => scaleDelta(1);
-  const scaleDown = () => scaleDelta(-1);
-
   const scaleWheel = (ev: React.WheelEvent) => {
     ev.preventDefault();
     const delta = getWheelDelta(ev.deltaY);
     const scaleNew = calcScaleDelta(delta);
     const { originX, originY } = getPointerOrigin({ x: ev.clientX, y: ev.clientY });
     scaleTo(scaleNew, originX, originY);
-    return this;
   }
 
   const getViewport = () => {
@@ -306,13 +335,6 @@ export const SEViewport: FC<SEViewportProps> = ({
     elCanvas.style.scale = transformData.scale.toString();
     elCanvas.style.translate = `${transformData.offsetX}px ${transformData.offsetY}px`;
 
-
-    const scaleEl = scaleRef?.current
-    if (scaleEl) {
-      scaleEl.children[0].textContent = (transformData.scale * 100).toFixed(0) + '%'
-      scaleEl.selectedIndex = 0
-    }
-
     updateScrollbars();
   }
 
@@ -327,17 +349,17 @@ export const SEViewport: FC<SEViewportProps> = ({
     const tY = thumbYRef.current
     const c = canvasRef.current
 
-    const vpt = getViewport();
-    const cvs = getCanvas();
+    const viewport = getViewport();
+    const canvas = getCanvas();
     const area = getArea();
-    const thumbSizeX = vpt.width ** 2 / area.width;
-    const thumbSizeY = vpt.height ** 2 / area.height;
-    const thumbPosX = (vpt.width - cvs.x - options.padding) / vpt.width * thumbSizeX;
-    const thumbPosY = (vpt.height - cvs.y - options.padding) / vpt.height * thumbSizeY;
-    const widthPercent = thumbSizeX / vpt.width * 100;
-    const leftPercent = thumbPosX / vpt.width * 100;
-    const heightPercent = thumbSizeY / vpt.height * 100;
-    const topPercent = thumbPosY / vpt.height * 100;
+    const thumbSizeX = viewport.width ** 2 / area.width;
+    const thumbSizeY = viewport.height ** 2 / area.height;
+    const thumbPosX = (viewport.width - canvas.x - options.padding) / viewport.width * thumbSizeX;
+    const thumbPosY = (viewport.height - canvas.y - options.padding) / viewport.height * thumbSizeY;
+    const widthPercent = thumbSizeX / viewport.width * 100;
+    const leftPercent = thumbPosX / viewport.width * 100;
+    const heightPercent = thumbSizeY / viewport.height * 100;
+    const topPercent = thumbPosY / viewport.height * 100;
     const scaleDuration = optionsData.isPinch || optionsData.isDrag ? 0 : options.transitionDuration;
     const translateDuration = optionsData.isDrag ? 0 : options.transitionDuration;
 
@@ -450,23 +472,13 @@ export const SEViewport: FC<SEViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const buttonStyle = {
-    flex: 'none',
-    outline: 'none',
-    border: 0,
-    background: styles.thumbColor,
-    color: styles.scrollBackground,
-    fontSize: '11px',
-    padding: '0 0.5rem',
-  }
-
-  const trackButtonStyle = {
-    flex: 'none',
-    outline: 'none',
-    border: 0,
-    background: styles.scrollBackground,
-    color: styles.scrollColor,
-    fontSize: '11px',
+  const scaleList = (): number[] => {
+    if (options.scaleOptions.includes(transformData.scale)) return options.scaleOptions
+    const index = options.scaleOptions.findIndex((scale) => scale >= transformData.scale);
+    if (index < 0) return [...options.scaleOptions, transformData.scale]
+    const list = [...options.scaleOptions]
+    list.splice(index, 0, transformData.scale);
+    return list
   }
 
   return (
@@ -521,16 +533,16 @@ export const SEViewport: FC<SEViewportProps> = ({
             flex: 'none',
             transformOrigin: 'center',
             backfaceVisibility: 'hidden',
-            //      translate: `${offset.X}px ${offset.Y}px`,
             background: styles.canvasBackground,
             boxShadow: `1px 1px 3px 2px ${styles.canvasShadow}`,
+            userSelect: 'none',
           }}>
             {children}
           </div>
         </div>
         <div
           style={{
-            width: `${options.scrollbarsWidth}px`,
+            width: options.scrollbarsWidth,
             height: `100%`,
             background: styles.trackBackground,
             display: 'flex',
@@ -538,7 +550,7 @@ export const SEViewport: FC<SEViewportProps> = ({
           }}
         >
           <button
-            style={{ ...trackButtonStyle, transform: 'rotate(-90deg)' }}
+            style={{ ...styles.scrollPanButtonStyle, transform: 'rotate(-90deg)' }}
             onClick={() => panMove(0, -options.panStep)}>
             &gt;
           </button>
@@ -551,26 +563,23 @@ export const SEViewport: FC<SEViewportProps> = ({
             <div
               ref={trackYRef}
               style={{
+                ...styles.trackStyle,
                 touchAction: 'none',
                 position: 'relative',
                 height: '100%',
-                background: styles.trackBackground,
-                borderRadius: 12,
                 overflow: 'hidden',
               }}>
               <div
                 ref={thumbYRef}
                 style={{
+                  ...styles.thumbStyle,
                   position: 'absolute',
-                  width: options.scrollbarsWidth - 2,
-                  background: styles.thumbColor,
-                  borderRadius: 12,
-                  margin: 1,
+                  width: options.scrollbarsWidth,
                 }} />
             </div>
           </div>
           <button style={{
-            ...trackButtonStyle, transform: 'rotate(90deg)'
+            ...styles.scrollPanButtonStyle, transform: 'rotate(90deg)'
           }} onClick={() => panMove(0, options.panStep)} >
             &gt;
           </button>
@@ -582,27 +591,23 @@ export const SEViewport: FC<SEViewportProps> = ({
         display: 'flex',
         flexDirection: 'row-reverse'
       }}>
-
-        <div
-          style={{ display: 'flex', gap: 2, background: styles.scrollBackground }}
-        >
-          <button onClick={() => panMove(-options.panStep, 0)} style={trackButtonStyle}> &gt; </button>
-          <button id="zoomOut" style={buttonStyle} onClick={() => scaleDown()}>-</button>
-          <button id="zoomIn" style={buttonStyle} onClick={() => scaleUp()}>+</button>
-          <select ref={scaleRef} id="zoomPct" style={buttonStyle} onChange={(e) => scaleTo(+e.target.value)}>
-            <option selected value={transformData.scale}>
-              {(100 * transformData.scale).toFixed(0)}%
-            </option>
-            <option value="0.25">25%</option>
-            <option value="0.50">50%</option>
-            <option value="0.75">75%</option>
-            <option value="1.00">100%</option>
-            <option value="1.25">125%</option>
-            <option value="1.50">150%</option>
-            <option value="2.00">200%</option>
+        <div style={{
+          display: 'flex',
+          gap: 2,
+          background: styles.scrollBackground
+        }}>
+          <button onClick={() => panMove(-options.panStep, 0)} style={styles.scrollPanButtonStyle}> &gt; </button>
+          <button id="zoomOut" style={styles.controlButtonStyle} onClick={() => scaleDelta(-1)}>-</button>
+          <button id="zoomIn" style={styles.controlButtonStyle} onClick={() => scaleDelta(1)}>+</button>
+          <select ref={scaleRef} id="zoomPct" style={styles.controlButtonStyle} onChange={(e) => scaleTo(+e.target.value)}>
+            {scaleList().map((scale) => <option
+              key={scale}
+              selected={scale === transformData.scale}
+              value={scale}>
+              {(100 * scale).toFixed(0)}%
+            </option>)}
           </select>
-          <button id="fit" style={buttonStyle} onClick={() => fit()}>Fit</button>
-
+          <button id="fit" style={styles.controlButtonStyle} onClick={() => fit()}>Fit</button>
         </div>
         <div
           style={{
@@ -612,28 +617,23 @@ export const SEViewport: FC<SEViewportProps> = ({
           <div
             ref={trackXRef}
             style={{
-              background: styles.trackBackground,
+              ...styles.trackStyle,
               touchAction: 'none',
               position: 'relative',
-              borderRadius: 12,
-              height: `${options.scrollbarsWidth}px`,
+              height: options.scrollbarsWidth,
             }}>
             <div
               ref={thumbXRef}
               style={{
+                ...styles.thumbStyle,
                 position: 'absolute',
-                height: options.scrollbarsWidth - 2,
-                borderRadius: 12,
-                margin: 1,
-                background: styles.thumbColor,
+                height: options.scrollbarsWidth,
               }}>
             </div>
           </div>
         </div>
-        <button onClick={() => panMove(options.panStep, 0)} style={trackButtonStyle}> &lt; </button>
+        <button onClick={() => panMove(options.panStep, 0)} style={styles.scrollPanButtonStyle}> &lt; </button>
       </div>
-
-
     </div >
   )
 }
