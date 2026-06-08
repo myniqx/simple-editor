@@ -1,5 +1,6 @@
-import { CSSProperties, FC, PropsWithChildren, RefObject, useEffect, useRef, useState } from "react";
+import { CSSProperties, FC, PointerEventHandler, PropsWithChildren, RefObject, useEffect, useRef, useState } from "react";
 import { Colors } from "../Constants/Colors";
+import { useEditorContext } from "../Common/EditorProvider";
 
 const defaultValues: OptionsProps = {
   width: 800, // Canvas width
@@ -117,23 +118,20 @@ export const SEViewport: FC<SEViewportProps> = ({
   const [transformData, setTransformData] = useState({
     offsetX: options.offsetX,
     offsetY: options.offsetY,
-    scale: options.scale
+    scale: options.scale,
+    scaleDuration: 0,
+    offsetDuration: 0
   })
-  const [barMetrics, setBarMetrics] = useState({
+  const [barData, setBarData] = useState({
     xWidth: 0,
     xLeft: 0,
+    xWidthDuration: 0,
+    xLeftDuration: 0,
     yHeight: 0,
-    yTop: 0
+    yTop: 0,
+    yHeightDuration: 0,
+    yTopDuration: 0
   })
-  const [transitionDurations, setTransitionDurations] = useState({
-    thumbXLeft: 0,
-    thumbYTop: 0,
-    thumbXWidth: 0,
-    thumbYHeight: 0,
-    scale: 0,
-    offset: 0,
-  })
-
   const [optionsData, setOptionsData] = useState({
     isDrag: false,
     isPinch: false,
@@ -141,17 +139,28 @@ export const SEViewport: FC<SEViewportProps> = ({
     pinchDistance: 0
   })
 
-  const pointers: Record<string, Map<number, PointerEvent>> = {};
+  const editorState = useEditorContext();
+  const isDraggingElement = Boolean(editorState?.isDraggingElement);
+
+  // Pointer handlers are registered once and must always observe the latest
+  // state — mirror the values they need into a ref so they never read stale
+  // closures, instead of re-registering listeners on every render.
+  const liveRef = useRef({ transformData, optionsData, isDraggingElement, options });
+  liveRef.current = { transformData, optionsData, isDraggingElement, options };
+
+  const pointersRef = useRef<Record<string, Map<number, PointerEvent>>>({});
 
   const pointersUpdate = (ev: PointerEvent) => {
+    const pointers = pointersRef.current;
     if (!pointers[ev.pointerType])
       pointers[ev.pointerType] = new Map();
     pointers[ev.pointerType].set(ev.pointerId, ev);
   }
-  const pointersDelete = (ev: PointerEvent) => pointers[ev.pointerType].delete(ev.pointerId);
+  const pointersDelete = (ev: PointerEvent) => pointersRef.current[ev.pointerType]?.delete(ev.pointerId);
 
   const handlePointer = (ev: PointerEvent) => {
-    const pointersType = pointers[ev.pointerType];
+    const { transformData, optionsData, options } = liveRef.current;
+    const pointersType = pointersRef.current[ev.pointerType];
     const pointsEvents = Array.from(pointersType.values());
     const pointersTot = pointersType.size;
     const isPinch = pointersTot === 2 && options.canPinch;
@@ -172,7 +181,7 @@ export const SEViewport: FC<SEViewportProps> = ({
       const pinchDistanceDiff = pinchDistanceNew - pinchDistanceOld;
       setOptionsData((prev) => ({ ...prev, pinchDistance: pinchDistanceNew }));
       const delta = pinchDistanceDiff * 0.025;
-      const newScale = calcScaleDelta(delta);
+      const newScale = calcScaleDelta(delta, transformData.scale, options);
 
       const { originX, originY } = getPointerOrigin(pointM);
 
@@ -188,6 +197,8 @@ export const SEViewport: FC<SEViewportProps> = ({
   };
 
   const onStart = (ev: PointerEvent) => {
+    if (liveRef.current.isDraggingElement) return;
+
     pointersUpdate(ev);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onEnd);
@@ -196,6 +207,8 @@ export const SEViewport: FC<SEViewportProps> = ({
   };
 
   const onMove = (ev: PointerEvent) => {
+    if (liveRef.current.isDraggingElement) return;
+
     pointersUpdate(ev);
     handlePointer(ev);
   };
@@ -203,8 +216,8 @@ export const SEViewport: FC<SEViewportProps> = ({
   const onEnd = (ev: PointerEvent) => {
     pointersDelete(ev);
 
-    const pointersType = pointers[ev.pointerType];
-    const pointersTot = pointersType.size;
+    const pointersType = pointersRef.current[ev.pointerType];
+    const pointersTot = pointersType?.size ?? 0;
 
     if (pointersTot === 0) {
       window.removeEventListener("pointermove", onMove);
@@ -232,21 +245,25 @@ export const SEViewport: FC<SEViewportProps> = ({
     return delta;
   }
 
-  const calcScaleDelta = (delta: number) => {
-    const scale = transformData.scale * Math.exp(delta * options.scaleFactor);
-    const scaleNew = clamp(scale, options.scaleMin, options.scaleMax);
+  const calcScaleDelta = (delta: number, currentScale: number, currentOptions: OptionsProps) => {
+    const scale = currentScale * Math.exp(delta * currentOptions.scaleFactor);
+    const scaleNew = clamp(scale, currentOptions.scaleMin, currentOptions.scaleMax);
     return scaleNew;
   }
 
   const scaleDelta = (delta: number) => {
-    const scaleNew = calcScaleDelta(delta);
+    const { transformData, options } = liveRef.current;
+    const scaleNew = calcScaleDelta(delta, transformData.scale, options);
     scaleTo(scaleNew);
   }
 
   const scaleWheel = (ev: React.WheelEvent) => {
+    if (liveRef.current.isDraggingElement) return;
+
     ev.preventDefault();
+    const { transformData, options } = liveRef.current;
     const delta = getWheelDelta(ev.deltaY);
-    const scaleNew = calcScaleDelta(delta);
+    const scaleNew = calcScaleDelta(delta, transformData.scale, options);
     const { originX, originY } = getPointerOrigin({ x: ev.clientX, y: ev.clientY });
     scaleTo(scaleNew, originX, originY);
   }
@@ -259,23 +276,26 @@ export const SEViewport: FC<SEViewportProps> = ({
   }
 
   const getCanvas = () => {
-    const vpt = getViewport();
+    const { transformData, options } = liveRef.current;
+    const viewport = getViewport();
     const width = options.width * transformData.scale;
     const height = options.height * transformData.scale;
-    const x = (vpt.width - width) / 2 + transformData.offsetX;
-    const y = (vpt.height - height) / 2 + transformData.offsetY;
+    const x = (viewport.width - width) / 2 + transformData.offsetX;
+    const y = (viewport.height - height) / 2 + transformData.offsetY;
     return { width, height, x, y };
   }
 
   const getArea = () => {
-    const vpt = getViewport();
-    const cvs = getCanvas();
-    const width = (vpt.width - options.padding) * 2 + cvs.width;
-    const height = (vpt.height - options.padding) * 2 + cvs.height;
+    const { options } = liveRef.current;
+    const viewport = getViewport();
+    const canvas = getCanvas();
+    const width = (viewport.width - options.padding) * 2 + canvas.width;
+    const height = (viewport.height - options.padding) * 2 + canvas.height;
     return { width, height };
   }
 
   const transformDelta = (deltaX: number, deltaY: number, scale: number) => {
+    const { options } = liveRef.current;
     const newScale = clamp(scale, options.scaleMin, options.scaleMax);
     const viewport = getViewport();
     const width = options.width * newScale;
@@ -286,11 +306,13 @@ export const SEViewport: FC<SEViewportProps> = ({
     setTransformData((prev) => ({
       scale: newScale,
       offsetX: clamp(prev.offsetX + deltaX, -spaceX, spaceX),
-      offsetY: clamp(prev.offsetY + deltaY, -spaceY, spaceY)
+      offsetY: clamp(prev.offsetY + deltaY, -spaceY, spaceY),
+      ...getDurations()
     }))
   }
 
   const transformTo = (offsetX: number, offsetY: number, scale: number) => {
+    const { options } = liveRef.current;
     const newScale = clamp(scale, options.scaleMin, options.scaleMax);
     const viewport = getViewport();
     const width = options.width * newScale;
@@ -301,12 +323,14 @@ export const SEViewport: FC<SEViewportProps> = ({
     setTransformData((prev) => ({
       scale: newScale,
       offsetX: clamp(offsetX, -spaceX, spaceX),
-      offsetY: clamp(offsetY, -spaceY, spaceY)
+      offsetY: clamp(offsetY, -spaceY, spaceY),
+      ...getDurations()
     }))
   }
 
 
   const panMove = (deltaX: number, deltaY: number) => {
+    const { transformData, options } = liveRef.current;
     const vpt = getViewport();
     const width = options.width * transformData.scale;
     const height = options.height * transformData.scale;
@@ -316,39 +340,23 @@ export const SEViewport: FC<SEViewportProps> = ({
     setTransformData((prev) => ({
       ...prev,
       offsetX: clamp(prev.offsetX + deltaX, -spaceX, spaceX),
-      offsetY: clamp(prev.offsetY + deltaY, -spaceY, spaceY)
+      offsetY: clamp(prev.offsetY + deltaY, -spaceY, spaceY),
+      ...getDurations()
     }));
   }
 
-  const transform = () => {
+  const getDurations = () => {
+    const { optionsData, options } = liveRef.current;
     const scaleDuration = optionsData.isPinch || optionsData.isDrag ? 0 : options.transitionDuration;
     const translateDuration = optionsData.isDrag ? 0 : options.transitionDuration;
-
-    if (!canvasRef || !canvasRef.current) return
-    const elCanvas = canvasRef.current
-
-    elCanvas.style.transition = `scale ${scaleDuration}ms, translate ${translateDuration}ms`;
-    elCanvas.addEventListener("transitionend", () => {
-      elCanvas.style.transition = `scale 0, translate 0`;
-    }, { once: true });
-
-    elCanvas.style.scale = transformData.scale.toString();
-    elCanvas.style.translate = `${transformData.offsetX}px ${transformData.offsetY}px`;
-
-    updateScrollbars();
+    return {
+      scaleDuration,
+      offsetDuration: translateDuration
+    }
   }
 
   const updateScrollbars = () => {
-    if (
-      !thumbXRef || !thumbXRef.current ||
-      !thumbYRef || !thumbYRef.current ||
-      !canvasRef || !canvasRef.current)
-      return
-
-    const tX = thumbXRef.current
-    const tY = thumbYRef.current
-    const c = canvasRef.current
-
+    const { options } = liveRef.current;
     const viewport = getViewport();
     const canvas = getCanvas();
     const area = getArea();
@@ -363,17 +371,17 @@ export const SEViewport: FC<SEViewportProps> = ({
     const scaleDuration = optionsData.isPinch || optionsData.isDrag ? 0 : options.transitionDuration;
     const translateDuration = optionsData.isDrag ? 0 : options.transitionDuration;
 
-    tX.style.transition = `width ${scaleDuration}ms, left ${translateDuration}ms`;
-    tY.style.transition = `height ${scaleDuration}ms, top ${translateDuration}ms`;
-    c.addEventListener("transitionend", () => {
-      tX.style.transition = `width 0, left 0`;
-      tY.style.transition = `height 0, top 0`;
-    }, { once: true });
-
-    tX.style.width = `${widthPercent}%`;
-    tX.style.left = `${leftPercent}%`;
-    tY.style.height = `${heightPercent}%`;
-    tY.style.top = `${topPercent}%`;
+    setBarData(prev => ({
+      ...prev,
+      xLeft: leftPercent,
+      xWidth: widthPercent,
+      yTop: topPercent,
+      yHeight: heightPercent,
+      xLeftDuration: translateDuration,
+      xWidthDuration: scaleDuration,
+      yTopDuration: translateDuration,
+      yHeightDuration: scaleDuration
+    }))
   }
 
   const resize = (width: number | undefined = undefined, height: number | undefined = undefined) => {
@@ -402,6 +410,7 @@ export const SEViewport: FC<SEViewportProps> = ({
     originX: number | undefined = undefined,
     originY: number | undefined = undefined
   ) => {
+    const { transformData, options } = liveRef.current;
     const scaleOld = transformData.scale;
     const clampedScale = clamp(scaleNew, options.scaleMin, options.scaleMax);
 
@@ -425,16 +434,17 @@ export const SEViewport: FC<SEViewportProps> = ({
       transformDelta(xDiff, yDiff, clampedScale);
     }
     else {
-      setTransformData((prev) => ({ ...prev, scale: clampedScale }));
+      setTransformData((prev) => ({ ...prev, scale: clampedScale, ...getDurations() }));
     }
   }
 
   useEffect(() => {
-    transform();
+    updateScrollbars();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transformData])
 
   useEffect(() => {
+    /*
     dragHandler(trackXRef, {
       onDown: () => setOptionsData((prev) => ({ ...prev, isDrag: true })),
       onUp: () => setOptionsData((prev) => ({ ...prev, isDrag: false })),
@@ -456,7 +466,7 @@ export const SEViewport: FC<SEViewportProps> = ({
         panMove(0, -(area.height / offsetHeight) * ev.movementY);
       }
     });
-
+*/
     viewPortRef.current?.addEventListener("pointerdown", onStart, { passive: false });
 
     window.addEventListener("resize", () => {
@@ -481,6 +491,51 @@ export const SEViewport: FC<SEViewportProps> = ({
     return list
   }
 
+  const trackYPointerDown: PointerEventHandler<HTMLElement> = (event) => {
+    event.preventDefault();
+    const trackY = event.target as HTMLDivElement
+    const onMove = (event: PointerEvent) => {
+      const offsetHeight = trackY.offsetHeight
+      if (!offsetHeight) return
+      const area = getArea();
+      panMove(0, -(area.height / offsetHeight) * event.movementY);
+    }
+    const onUp = (event: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setOptionsData((prev) => ({ ...prev, isDrag: false }));
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    // do down...
+
+    setOptionsData((prev) => ({ ...prev, isDrag: true }));
+  }
+
+  const trackXPointerDown: PointerEventHandler<HTMLElement> = (event) => {
+    event.preventDefault();
+    const trackX = event.target as HTMLDivElement
+    const onMove = (event: PointerEvent) => {
+      const offsetWidth = trackX.offsetWidth
+      if (!offsetWidth) return
+      const area = getArea();
+      panMove(-(area.width / offsetWidth) * event.movementX, 0)
+    }
+    const onUp = (event: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setOptionsData((prev) => ({ ...prev, isDrag: false }));
+    }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    // do down...
+
+    setOptionsData((prev) => ({ ...prev, isDrag: true }));
+  }
   return (
     <div
       ref={parentRef}
@@ -513,15 +568,18 @@ export const SEViewport: FC<SEViewportProps> = ({
 
           <div style={{
             position: 'absolute',
-            ...(options.gridSize ? {
-              top: (transformData.offsetY % options.gridSize) - options.gridSize,
-              left: (transformData.offsetX % options.gridSize) - options.gridSize,
-              right: -options.gridSize,
-              bottom: -options.gridSize,
-              backgroundSize: `${options.gridSize}px ${options.gridSize}px`,
-              backgroundImage: `linear-gradient(to right, ${styles.gridColor} 1px, transparent 1px),
+            ...(options.gridSize ? (() => {
+              const scaledGrid = options.gridSize * transformData.scale;
+              return {
+                top: ((transformData.offsetY * transformData.scale) % scaledGrid) - scaledGrid,
+                left: ((transformData.offsetX * transformData.scale) % scaledGrid) - scaledGrid,
+                right: -scaledGrid,
+                bottom: -scaledGrid,
+                backgroundSize: `${scaledGrid}px ${scaledGrid}px`,
+                backgroundImage: `linear-gradient(to right, ${styles.gridColor} 1px, transparent 1px),
                           linear-gradient(to bottom, ${styles.gridColor} 1px, transparent 1px)`,
-            } : {
+              };
+            })() : {
               top: 0,
               left: 0,
               right: 0,
@@ -529,14 +587,22 @@ export const SEViewport: FC<SEViewportProps> = ({
             })
           }} />
 
-          <div ref={canvasRef} style={{
-            flex: 'none',
-            transformOrigin: 'center',
-            backfaceVisibility: 'hidden',
-            background: styles.canvasBackground,
-            boxShadow: `1px 1px 3px 2px ${styles.canvasShadow}`,
-            userSelect: 'none',
-          }}>
+          <div ref={canvasRef}
+            onTransitionEnd={() => setTransformData((prev) => ({
+              ...prev,
+              scaleDuration: 0,
+              offsetDuration: 0
+            }))}
+            style={{
+              flex: 'none',
+              transformOrigin: 'center',
+              backfaceVisibility: 'hidden',
+              background: styles.canvasBackground,
+              boxShadow: `1px 1px 3px 2px ${styles.canvasShadow}`,
+              userSelect: 'none',
+              transform: `scale(${transformData.scale}) translate(${transformData.offsetX}px, ${transformData.offsetY}px)`,
+              transition: `transform ${transformData.scaleDuration}ms, transform ${transformData.offsetDuration}ms`,
+            }}>
             {children}
           </div>
         </div>
@@ -562,6 +628,7 @@ export const SEViewport: FC<SEViewportProps> = ({
           >
             <div
               ref={trackYRef}
+              onPointerDown={trackYPointerDown}
               style={{
                 ...styles.trackStyle,
                 touchAction: 'none',
@@ -571,10 +638,20 @@ export const SEViewport: FC<SEViewportProps> = ({
               }}>
               <div
                 ref={thumbYRef}
+                onTransitionEnd={() =>
+                  setBarData((prev) => ({
+                    ...prev,
+                    yTopDuration: 0,
+                    yHeightDuration: 0
+                  }))
+                }
                 style={{
                   ...styles.thumbStyle,
                   position: 'absolute',
                   width: options.scrollbarsWidth,
+                  top: `${barData.yTop}%`,
+                  height: `${barData.yHeight}%`,
+                  transition: `top ${barData.yTopDuration}ms, height ${barData.yHeightDuration}ms`,
                 }} />
             </div>
           </div>
@@ -616,6 +693,7 @@ export const SEViewport: FC<SEViewportProps> = ({
           }}>
           <div
             ref={trackXRef}
+            onPointerDown={trackXPointerDown}
             style={{
               ...styles.trackStyle,
               touchAction: 'none',
@@ -624,10 +702,20 @@ export const SEViewport: FC<SEViewportProps> = ({
             }}>
             <div
               ref={thumbXRef}
+              onTransitionEnd={() =>
+                setBarData((prev) => ({
+                  ...prev,
+                  xLeftDuration: 0,
+                  xWidthDuration: 0
+                }))
+              }
               style={{
                 ...styles.thumbStyle,
                 position: 'absolute',
                 height: options.scrollbarsWidth,
+                left: `${barData.xLeft}%`,
+                width: `${barData.xWidth}%`,
+                transition: `left ${barData.xLeftDuration}ms, width ${barData.xWidthDuration}ms`
               }}>
             </div>
           </div>

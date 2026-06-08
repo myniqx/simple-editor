@@ -2,6 +2,12 @@ import { EditorProvider } from "./Common/EditorProvider";
 import { SEMenu } from "./Components/SEMenu";
 import { SEProps } from "./Components/SEProps";
 import { SEViewport } from "./Components/SEViewport";
+import { SECanvas } from "./Components/SECanvas";
+import { registerDefaultControls } from "./Registry/defaultControls";
+import { registerDefaultShapes } from "./Shapes";
+
+registerDefaultControls();
+registerDefaultShapes();
 
 export const SimpleEditor: React.FC = () => {
   return (
@@ -35,7 +41,7 @@ export const SimpleEditor: React.FC = () => {
             style={{
               flexGrow: 0,
               flexShrink: 0,
-
+              width: 220,
             }}
           >
             <SEProps />
@@ -46,10 +52,7 @@ export const SimpleEditor: React.FC = () => {
             }}
           >
             <SEViewport>
-              <p> What the hell </p>
-              <p> this is goood </p>
-
-              <button> click this </button>
+              <SECanvas />
             </SEViewport>
           </div>
         </div>

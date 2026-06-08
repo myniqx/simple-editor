@@ -1,4 +1,3 @@
-export * from "./Components/SCEGrid";
 export * from "./Common/EditorProvider";
 export * from "./Common/type";
 export * from "./SimpleEditor";
